@@ -2,11 +2,11 @@
 
 This is an implementation of Jeff Skarda's mesh extension to the Radiohead RF-95 Library.
 
-**Current Release:** v27.00 (Production Hardening)
-- Enhanced NodeDB persistence with comprehensive validation
-- ACK Protocol v1 contamination fix for stable frequency management
-- Validated WiFi outage resilience and queue management
-- Dual-platform support: Boron and Photon 2/P2
+**Current Release:** v29.00 (Availability Window + NodeDB Test Utility)
+- New `avail` function: runtime-configurable cloud availability window (1-5 min, FRAM-persisted)
+- `sim` function repurposed into a permanent NodeDB test utility for join/reporting-stagger testing
+- Fixed NodeDB in-memory cache refresh so `sim` writes are visible to real join validation and `rpt`
+- Dual-platform support: Boron and Photon 2/P2 (this release hardware-tested on Photon 2/P2 only)
 
 ## Local config
 
@@ -30,6 +30,26 @@ Time sync configuration also lives in the shared config:
 - `GATEWAY_TIME_SYNC_INTERVAL_SECONDS` defaults to daily production sync.
 - `GATEWAY_DEV_TIME_SYNC_INTERVAL_SECONDS` stays `0` unless you explicitly want a shorter development cadence.
 - `GATEWAY_RTC_DRIFT_LOG_THRESHOLD_SECONDS` controls when a drift diagnostic is emitted after cloud time sync.
+
+## Particle Function Commands
+
+Gateway and node configuration is managed via Particle Functions using a JSON command format:
+`{"cmd":[{"node":<nodeNumber>,"var":"<value>","fn":"<function>"}]}`
+
+Gateway functions (node=0):
+
+| Function | Node | Variable | Range | Description |
+|----------|------|----------|-------|-------------|
+| `freq` | 0 | minutes | 60, 120, 240, 480 | Set reporting frequency |
+| `open` | 0 | hour | 0-12 | Set opening hour (24-hour format) |
+| `close` | 0 | hour | 13-24 | Set closing hour (24-hour format) |
+| `stay` | 0 | true/false | — | Enable/disable continuous connectivity |
+| `avail` | 0 | minutes | 1-5 | Set cloud availability window duration after queue drain |
+| `sim` | 1-10 | 1 or 0 | — | Create (1) or clear (0) simulated NodeDB entry for testing |
+| `pwr` | 0 | code | 1 | Trigger device power cycle |
+| `rpt` | 0 | — | — | Print node ID database |
+
+**Note on `sim` function:** Unlike other functions, the `node` parameter targets a specific NodeDB slot (1-10) rather than the gateway (0). Use `{"cmd":[{"node":N,"var":"1","fn":"sim"}]}` to create a simulated entry at slot N, or `{"var":"0"}` to clear it. Simulated entries are marked with a `"5177"` prefix in their device ID and will not interfere with real node joins — they occupy slots but skip during real node commissioning.
 
 ## Initial Implementation - Adding LoRA to Cellular for more complete coverage!
 

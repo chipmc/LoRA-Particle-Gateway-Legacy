@@ -64,6 +64,10 @@ bool sysStatusData::validate(size_t dataSize) {
             Log.info("data not valid node number =%d", sysStatus.get_nodeNumber());
             valid = false;
         }
+        else if (sysStatus.get_availabilityMinutes() < 1 || sysStatus.get_availabilityMinutes() > 5) {
+            Log.info("data not valid availability minutes =%d", sysStatus.get_availabilityMinutes());
+            valid = false;
+        }
     }
     if (!valid) Log.info("sysStatus data is %s",(valid) ? "valid": "not valid");
     return valid;
@@ -93,6 +97,7 @@ void sysStatusData::initialize() {
     sysStatus.set_openTime(6);
     sysStatus.set_closeTime(22);
     sysStatus.set_verizonSIM(false);
+    sysStatus.set_availabilityMinutes(2);
 
     // If you manually update fields here, be sure to update the hash
     updateHash();
@@ -233,6 +238,14 @@ uint8_t sysStatusData::get_sensorType() const {
 
 void sysStatusData::set_sensorType(uint8_t value) {
     setValue<uint8_t>(offsetof(SysData, sensorType), value);
+}
+
+uint8_t sysStatusData::get_availabilityMinutes() const {
+    return getValue<uint8_t>(offsetof(SysData, availabilityMinutes));
+}
+
+void sysStatusData::set_availabilityMinutes(uint8_t value) {
+    setValue<uint8_t>(offsetof(SysData, availabilityMinutes), value);
 }
 
 // *****************  Current Status Storage Object *******************

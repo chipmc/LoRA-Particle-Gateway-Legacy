@@ -39,6 +39,7 @@
 // v23.00 - Release finalization with NodeDB save coalescing, ACK-path persistence reduction, compact persistence instrumentation, and RF9X modem-config compatibility build fix
 // v25.00 - Power back-off for low battery conditions, signed LoRa decode hardening, and persistence log severity tuning
 // v27.00 - Production hardening release: NodeDB persistence hardening, ACK Protocol v1 contamination fix, enhanced JSON validation, mutation failure handling, WiFi outage resilience
+// v29.00 - Runtime-configurable cloud availability window (avail function), sim function repurposed into permanent NodeDB test utility, fixed NodeDB in-memory cache refresh after sim writes
 
 // Particle Libraries
 #include "PublishQueuePosixRK.h"			        // https://github.com/rickkas7/PublishQueuePosixRK
@@ -580,13 +581,14 @@ void loop() {
 		static system_tick_t cloudCommandWindowStart = 0;
 			static system_tick_t disconnectHardTimeout = 0;
 			static system_tick_t lastQueueLog = 0;
+			unsigned long cloudCommandWindowMs = (unsigned long)sysStatus.get_availabilityMinutes() * 60UL * 1000UL;
 
 			if (state != oldState) {
 			publishStateTransition();
 			cloudCommandWindowStart = millis();
 			disconnectHardTimeout = millis();
 			lastQueueLog = 0;
-			Log.info("CommandWindow: active hold=%lu ms queued=%u canSleep=%s", (unsigned long)MIN_CLOUD_COMMAND_WINDOW_MS, (unsigned)PublishQueuePosix::instance().getNumEvents(), PublishQueuePosix::instance().getCanSleep() ? "yes" : "no");
+			Log.info("CommandWindow: active hold=%lu ms queued=%u canSleep=%s", cloudCommandWindowMs, (unsigned)PublishQueuePosix::instance().getNumEvents(), PublishQueuePosix::instance().getCanSleep() ? "yes" : "no");
 			}
 
 			// Periodic queue state logging while waiting (every 15 seconds, only if queued)
@@ -598,7 +600,7 @@ void loop() {
 				}
 			}
 
-			if ((millis() - cloudCommandWindowStart > MIN_CLOUD_COMMAND_WINDOW_MS) && PublishQueuePosix::instance().getCanSleep()) {	// Minimum cloud command window satisfied and queue drained
+			if ((millis() - cloudCommandWindowStart > cloudCommandWindowMs) && PublishQueuePosix::instance().getCanSleep()) {	// Minimum cloud command window satisfied and queue drained
 				const size_t queuedEvents = PublishQueuePosix::instance().getNumEvents();
 				if (queuedEvents == 0) {
 					Log.info("CommandWindow: complete; queue drained - transitioning to sleep queued=0 canSleep=yes");

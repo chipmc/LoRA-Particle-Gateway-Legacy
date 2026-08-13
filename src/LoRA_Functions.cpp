@@ -452,6 +452,16 @@ void logPersistWindow(const char *context, uint32_t elapsedMs, const PersistSnap
 
 } // anonymous namespace
 
+bool LoRA_Functions::refreshNodeDatabaseCache() {
+	const String nodeDbJson = nodeDatabase.get_nodeIDJson();
+	const size_t nodeDbLen = nodeDatabase.get_nodeIDJsonLength();
+	if (!parseNodeDatabase(nodeDbJson, nodeDbLen, true)) {
+		Log.error("NodeDB cache refresh failed: len=%u", (unsigned)nodeDbLen);
+		return false;
+	}
+	return true;
+}
+
 GatewayBatteryBackoffState gatewayBatteryBackoffState() {
 	return computeGatewayBatteryBackoffState();
 }

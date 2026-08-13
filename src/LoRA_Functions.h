@@ -266,9 +266,21 @@ public:
 
     /**
      * @brief Primarily used for debugging
-     * 
+     *
      */
     void printNodeData(bool publish);
+    /**
+     * @brief Reloads the in-memory NodeDB parser from FRAM.
+     *
+     * @details All real join/report validation (findNodeNumber, findDeviceID,
+     * nodeConfigured, printNodeData, etc.) reads from an in-memory JSON cache
+     * that is only kept in sync when this class itself writes to FRAM. Any
+     * code that writes the NodeDB JSON through another path (e.g. the `sim`
+     * test utility) must call this afterward or the write will be invisible
+     * to real node traffic until the next reboot.
+     * @returns true if the reload parsed successfully
+     */
+    bool refreshNodeDatabaseCache();
     /**
      * @brief Returns true if node is configured and false if it is not
      * 
