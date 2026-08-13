@@ -205,18 +205,163 @@ int Particle_Functions::jsonFunctionParser(String command) {
         success = false;                                                       // Make sure it falls in a valid range or send a "fail" result
       }
     }
-    // Setting a Verizon SIM flag
+    // Simulated NodeDB entry management for testing
     else if (function == "sim") {
-      // Format - function - sim, node - 0, variables - 0 (Particle), 1(Verizon)
-      // Test - {"cmd":[{"node":0, "var":"1","fn":"sim"}]}
-      int tempValue = strtol(variable,&pEND,10);                       // Looks for the first integer and interprets it
-      if ((tempValue >= 0 ) && (tempValue <= 1)) {
-        snprintf(messaging,sizeof(messaging),"Setting SIM to %s", (tempValue == 0)? "Particle":"Verizon");
-        sysStatus.set_verizonSIM(tempValue);
+      // Format - function - sim, node - N (1-10), var - 1 (create) or 0 (clear)
+      // Test - {"cmd":[{"node":1, "var":"1","fn":"sim"}]} or {"cmd":[{"node":1, "var":"0","fn":"sim"}]}
+      // Note: unlike other functions, 'node' here targets a specific NodeDB slot, not the gateway (node 0)
+      int nodeNum = nodeNumber;
+      int createFlag = strtol(variable,&pEND,10);
+
+      if ((nodeNum < 1) || (nodeNum > 10)) {
+        snprintf(messaging,sizeof(messaging),"Simulated node - node must be 1-10");
+        success = false;
+      }
+      else if ((createFlag < 0) || (createFlag > 1)) {
+        snprintf(messaging,sizeof(messaging),"Simulated node - var must be 0 (clear) or 1 (create)");
+        success = false;
       }
       else {
-        snprintf(messaging,sizeof(messaging),"SIM Type  - must be 0 (Particle) or 1 (Verizon)");
-        success = false;                                                       // Make sure it falls in a valid range or send a "fail" result
+        // Load the actual NodeDB JSON into its own parser. The outer `jp`
+        // above holds the incoming command JSON ({"cmd":[...]}), which has
+        // no "nodes" key - reusing it here always fails the lookup below.
+        const String nodeDbJson = nodeDatabase.get_nodeIDJson();
+        JsonParserStatic<nodeIDData::NODEDB_JSON_BYTES, nodeIDData::NODEDB_JSON_TOKENS> nodeDbParser;
+        nodeDbParser.clear();
+        nodeDbParser.addString(nodeDbJson);
+
+        const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;
+        if (!nodeDbParser.parse() || !nodeDbParser.getValueTokenByKey(nodeDbParser.getOuterObject(), "nodes", nodesArrayContainer) || !nodesArrayContainer) {
+          snprintf(messaging,sizeof(messaging),"NodeDB not available");
+          success = false;
+        }
+        else {
+          const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = nodeDbParser.getTokenByIndex(nodesArrayContainer, nodeNum - 1);
+
+          if (createFlag == 1) {
+            // Create a simulated entry
+            if (nodeObjectContainer != NULL) {
+              // Slot is occupied - check if it's already simulated
+              String dID;
+              nodeDbParser.getValueByKey(nodeObjectContainer, "dID", dID);
+              if (dID.startsWith("5177")) {
+                snprintf(messaging,sizeof(messaging),"Simulated node %d already exists", nodeNum);
+              }
+              else {
+                // Real node occupies this slot - reject
+                snprintf(messaging,sizeof(messaging),"Cannot create simulated node %d - slot occupied by real node", nodeNum);
+                success = false;
+              }
+            }
+            else {
+              // Slot is free - create simulated entry
+              // Generate fake deviceID: "5177" + zero-padded node number + filler hex
+              char fakeDeviceID[25];
+              snprintf(fakeDeviceID, sizeof(fakeDeviceID), "51770%d00000000000000%d", nodeNum, nodeNum);
+              int fakeRadioID = 12345 + nodeNum;  // Deterministic fake radioID
+
+              JsonModifier mod(nodeDbParser);
+              mod.startAppend(nodeDbParser.getOuterArray());
+              mod.startObject();
+              mod.insertKeyValue("node", nodeNum);
+              mod.insertKeyValue("dID", fakeDeviceID);
+              mod.insertKeyValue("rID", fakeRadioID);
+              mod.insertKeyValue("last", Time.now());
+              mod.insertKeyValue("type", 3);
+              mod.insertKeyValue("succ", 0.75f);
+              mod.insertKeyValue("pend", 0);
+              mod.insertKeyValue("desiredReportFrequency", 60);
+              mod.insertKeyValue("nodeAcknowledgedFrequency", 60);
+              mod.finishObjectOrArray();
+              mod.finish();
+
+              if (!nodeDatabase.saveNodeIDJson(nodeDbParser.getBuffer(), nodeDbParser.getOffset(), true)) {
+                snprintf(messaging,sizeof(messaging),"Failed to save simulated node %d", nodeNum);
+                success = false;
+              }
+              else if (!LoRA_Functions::instance().refreshNodeDatabaseCache()) {
+                // FRAM write succeeded but the real join/report path's cache
+                // failed to reload - the sim entry would be invisible to
+                // real traffic, so treat this as a failure.
+                snprintf(messaging,sizeof(messaging),"Simulated node %d saved but cache refresh failed", nodeNum);
+                success = false;
+              }
+              else {
+                snprintf(messaging,sizeof(messaging),"Simulated node %d created", nodeNum);
+              }
+            }
+          }
+          else {
+            // Clear a simulated entry
+            if (nodeObjectContainer == NULL) {
+              snprintf(messaging,sizeof(messaging),"Node %d slot is empty", nodeNum);
+            }
+            else {
+              String dID;
+              nodeDbParser.getValueByKey(nodeObjectContainer, "dID", dID);
+              if (!dID.startsWith("5177")) {
+                snprintf(messaging,sizeof(messaging),"Cannot clear node %d - slot occupied by real node", nodeNum);
+                success = false;
+              }
+              else {
+                // Rebuild the JSON manually by iterating through and skipping the target
+                String newJson = "{\"nodes\":[";
+                bool firstNode = true;
+
+                for (int i = 0; i < (int)nodesArrayContainer->size; i++) {
+                  const JsonParserGeneratorRK::jsmntok_t *oldNode = nodeDbParser.getTokenByIndex(nodesArrayContainer, i);
+                  if (oldNode != NULL) {
+                    int oldNodeNum;
+                    nodeDbParser.getValueByKey(oldNode, "node", oldNodeNum);
+                    if (oldNodeNum != nodeNum) {
+                      if (!firstNode) newJson += ",";
+
+                      // Extract all fields from the existing node
+                      String oldDID, oldType;
+                      int oldRadioID, oldLast, oldPend, oldDRF, oldNAF;
+                      float oldSucc;
+
+                      nodeDbParser.getValueByKey(oldNode, "dID", oldDID);
+                      nodeDbParser.getValueByKey(oldNode, "rID", oldRadioID);
+                      nodeDbParser.getValueByKey(oldNode, "last", oldLast);
+                      nodeDbParser.getValueByKey(oldNode, "type", oldType);
+                      nodeDbParser.getValueByKey(oldNode, "succ", oldSucc);
+                      nodeDbParser.getValueByKey(oldNode, "pend", oldPend);
+                      nodeDbParser.getValueByKey(oldNode, "desiredReportFrequency", oldDRF);
+                      nodeDbParser.getValueByKey(oldNode, "nodeAcknowledgedFrequency", oldNAF);
+
+                      // Build JSON object string
+                      newJson += "{\"node\":" + String(oldNodeNum);
+                      newJson += ",\"dID\":\"" + oldDID + "\"";
+                      newJson += ",\"rID\":" + String(oldRadioID);
+                      newJson += ",\"last\":" + String(oldLast);
+                      newJson += ",\"type\":" + oldType;
+                      newJson += String::format(",\"succ\":%.2f", oldSucc);
+                      newJson += ",\"pend\":" + String(oldPend);
+                      newJson += ",\"desiredReportFrequency\":" + String(oldDRF);
+                      newJson += ",\"nodeAcknowledgedFrequency\":" + String(oldNAF);
+                      newJson += "}";
+                      firstNode = false;
+                    }
+                  }
+                }
+                newJson += "]}";
+
+                if (!nodeDatabase.saveNodeIDJson(newJson.c_str(), newJson.length(), true)) {
+                  snprintf(messaging,sizeof(messaging),"Failed to clear simulated node %d", nodeNum);
+                  success = false;
+                }
+                else if (!LoRA_Functions::instance().refreshNodeDatabaseCache()) {
+                  snprintf(messaging,sizeof(messaging),"Simulated node %d cleared but cache refresh failed", nodeNum);
+                  success = false;
+                }
+                else {
+                  snprintf(messaging,sizeof(messaging),"Simulated node %d cleared", nodeNum);
+                }
+              }
+            }
+          }
+        }
       }
     }
     // Power Cycle the Device
@@ -231,6 +376,20 @@ int Particle_Functions::jsonFunctionParser(String command) {
       }
       else {
         snprintf(messaging,sizeof(messaging),"Power Cycle value not = 1)");
+        success = false;                                                       // Make sure it falls in a valid range or send a "fail" result
+      }
+    }
+    // Cloud Availability Window Duration
+    else if (function == "avail") {
+      // Format - function - avail, node - 0, variables - 1-5 (minutes)
+      // Test - {"cmd":[{"node":0, "var":"3","fn":"avail"}]}
+      int tempValue = strtol(variable,&pEND,10);                       // Looks for the first integer and interprets it
+      if ((tempValue >= 1) && (tempValue <= 5)) {
+        snprintf(messaging,sizeof(messaging),"Setting availability window to %d minutes", tempValue);
+        sysStatus.set_availabilityMinutes(tempValue);
+      }
+      else {
+        snprintf(messaging,sizeof(messaging),"Availability window - must be 1-5 minutes");
         success = false;                                                       // Make sure it falls in a valid range or send a "fail" result
       }
     }

@@ -1,5 +1,12 @@
 # Changelog
 
+## v29.00 - 2026-08-13
+
+- Added `avail` Particle Function: runtime-configurable operator availability window (1-5 minutes, FRAM-persisted), replacing the hardcoded `MIN_CLOUD_COMMAND_WINDOW_MS` constant.
+- Repurposed the vestigial `sim` Particle Function (formerly a Verizon SIM selector) into a permanent NodeDB test utility for exercising join/assignment logic and reporting stagger with simulated entries, using a `"5177"` deviceID prefix to mark them and guarding against clobbering real nodes.
+- Fixed a bug where `sim`'s NodeDB writes succeeded in FRAM but never refreshed the shared in-memory NodeDB cache, making simulated entries invisible to `findNodeNumber` (real join validation) and `rpt` (NodeDB print). Added `LoRA_Functions::refreshNodeDatabaseCache()` and call it after every `sim` create/clear.
+- Hardware-tested on Photon 2/P2 only for this release; Boron gateway path unverified by this round of testing.
+
 ## v27.00 - 2026-06-27
 
 ### Production Hardening Summary

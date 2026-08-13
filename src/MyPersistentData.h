@@ -107,6 +107,7 @@ public:
 		uint8_t closeTime;                                // Close time 24 hours
 		bool verizonSIM;                                  // Are we using a Verizon SIM?
 		uint8_t sensorType;								  // What sensor if any is on this device (0-none, 1-PIR, 2-Pressure, ...)
+		uint8_t availabilityMinutes;                      // Duration of cloud availability window (1-5 minutes)
 	};
 	SysData sysData;
 
@@ -184,6 +185,9 @@ public:
 
 	uint8_t get_sensorType() const;
 	void set_sensorType(uint8_t value);
+
+	uint8_t get_availabilityMinutes() const;
+	void set_availabilityMinutes(uint8_t value);
 
 	uint16_t get_RSSI() const;
 	void set_RSSI(uint16_t value);
