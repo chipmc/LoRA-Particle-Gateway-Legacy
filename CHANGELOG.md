@@ -1,11 +1,16 @@
 # Changelog
 
-## v29.00 - 2026-08-13
+## v29.00 - 2026-08-14
 
 - Added `avail` Particle Function: runtime-configurable operator availability window (1-5 minutes, FRAM-persisted), replacing the hardcoded `MIN_CLOUD_COMMAND_WINDOW_MS` constant.
 - Repurposed the vestigial `sim` Particle Function (formerly a Verizon SIM selector) into a permanent NodeDB test utility for exercising join/assignment logic and reporting stagger with simulated entries, using a `"5177"` deviceID prefix to mark them and guarding against clobbering real nodes.
 - Fixed a bug where `sim`'s NodeDB writes succeeded in FRAM but never refreshed the shared in-memory NodeDB cache, making simulated entries invisible to `findNodeNumber` (real join validation) and `rpt` (NodeDB print). Added `LoRA_Functions::refreshNodeDatabaseCache()` and call it after every `sim` create/clear.
-- Hardware-tested on Photon 2/P2 only for this release; Boron gateway path unverified by this round of testing.
+- Fixed real-node traffic breaking after any NodeDB entry is removed. Removing an entry compacts the `nodes` array, but most lookups located a node by array position (`getTokenByIndex(nodes, nodeNumber - 1)`) on the unwritten assumption that node N always sits at index N-1. Once that assumption broke, surviving nodes with a higher number resolved to the wrong entry or to NULL: an already-joined node was rejected with `Node not properly configured`, forced through an alert→rejoin cycle every report period, and its JOIN_ACK failed with `NodeDB frequency update failed in JOIN_ACK`. Added `findNodeObjectByNodeNumber()`, which matches on the stored `node` value, and routed all nine by-node-number lookups through it (`nodeConfigured`, `findDeviceID`, `nodeUpdate`, `getType`, `changeType`, `getAlert`, `changeAlert`, and both the DATA_ACK and JOIN_ACK frequency-persistence paths). This is a general fix to the removal invariant, not specific to `sim` — `sim` clear was simply the first code path that removed an entry.
+- Fixed the same array-position bug in `sim`'s own slot-occupancy check, which after a prior clear would refuse to create a simulated entry in a genuinely free slot and would create a duplicate entry for a node number already in the database.
+- Fixed `findNodeNumber` assigning a node number already in use. It handed out `entryCount + 1`, so with a compacted database a newly joining device could be assigned the number of a surviving real node and hijack its entry. It now assigns the lowest unused number in 1-10, and returns 11 (unconfigured) when the database is full instead of overflowing past the 10-node limit.
+- Fixed a stale JSON token in `acknowledgeDataReportGateway`. `JsonModifier::finish()` reparses the buffer, so the `changeAlert` and `nodeUpdate` calls invalidated the node token captured before them, which was then handed to `writeNodeFrequencyState`. The token is now re-resolved after those mutations. This path is independent of entry removal and could misplace a frequency write on any data ACK carrying a pending alert.
+- `rpt` now reports each node's persisted `desiredReportFrequency` and `nodeAcknowledgedFrequency` values, which previously could not be inspected from the device.
+- Hardware-tested on Photon 2/P2 only for this release, including bench verification of the NodeDB entry-removal fixes (clear a populated slot, confirm a surviving real node's next report cycles are accepted with no forced rejoin and no JOIN_ACK frequency error). Boron gateway path is compile-verified only and unverified by this round of testing.
 
 ## v27.00 - 2026-06-27
 

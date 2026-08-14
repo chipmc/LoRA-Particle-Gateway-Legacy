@@ -236,7 +236,19 @@ int Particle_Functions::jsonFunctionParser(String command) {
           success = false;
         }
         else {
-          const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = nodeDbParser.getTokenByIndex(nodesArrayContainer, nodeNum - 1);
+          // Find the entry by its "node" value, not by array position - a previous
+          // clear compacts the array, so position and node number need not agree.
+          const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = NULL;
+          for (int i = 0; i < (int)nodesArrayContainer->size; i++) {
+            const JsonParserGeneratorRK::jsmntok_t *candidate = nodeDbParser.getTokenByIndex(nodesArrayContainer, i);
+            if (candidate == NULL) break;
+            int storedNodeNumber = 0;
+            nodeDbParser.getValueByKey(candidate, "node", storedNodeNumber);
+            if (storedNodeNumber == nodeNum) {
+              nodeObjectContainer = candidate;
+              break;
+            }
+          }
 
           if (createFlag == 1) {
             // Create a simulated entry
