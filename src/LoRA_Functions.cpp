@@ -182,6 +182,26 @@ uint8_t batteryBackoffLevelForSoc(float soc, uint8_t currentLevel) {
 	return currentLevel;
 }
 
+// Look up a node's entry by its "node" value rather than by array position.
+// Array position and node number only line up while entries are appended in
+// order and never removed - clearing an entry compacts the array and breaks
+// that assumption, so every by-node-number lookup goes through here.
+const JsonParserGeneratorRK::jsmntok_t *findNodeObjectByNodeNumber(int nodeNumber) {
+	if (nodeNumber < 1 || nodeNumber > 10) return NULL;
+
+	const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;
+	if (!jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer) || !nodesArrayContainer) return NULL;
+
+	for (int i = 0; i < 10; i++) {
+		const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, i);
+		if (nodeObjectContainer == NULL) break;							// Ran out of entries - no match found
+		int storedNodeNumber = 0;
+		jp.getValueByKey(nodeObjectContainer, "node", storedNodeNumber);
+		if (storedNodeNumber == nodeNumber) return nodeObjectContainer;
+	}
+	return NULL;
+}
+
 NodeFrequencyState readNodeFrequencyState(const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer) {
 	NodeFrequencyState state = {GATEWAY_NORMAL_REPORT_FREQUENCY_MINUTES, GATEWAY_NORMAL_REPORT_FREQUENCY_MINUTES};
 	if (!nodeObjectContainer) {
@@ -891,9 +911,7 @@ bool LoRA_Functions::acknowledgeDataReportGateway() { 		// This is a response to
 		if (current.get_nodeNumber() != 11) {
 			const system_tick_t persistStart = millis();
 			const PersistSnapshot beforePersist = capturePersistSnapshot();
-			const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;
-			jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-			const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, current.get_nodeNumber() - 1);
+			const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(current.get_nodeNumber());
 			const NodeFrequencyState nodeFrequencyState = readNodeFrequencyState(nodeObjectContainer);
 			// Only log FrequencyChange when persistent configured cadence changes, not transient ACK interval
 			if (nodeFrequencyState.nodeAcknowledgedFrequencyMinutes != configuredReportFrequencyMinutes) {
@@ -903,6 +921,8 @@ bool LoRA_Functions::acknowledgeDataReportGateway() { 		// This is a response to
 				LoRA_Functions::changeAlert(current.get_nodeNumber(), 0, false);
 			}
 			LoRA_Functions::instance().nodeUpdate(current.get_nodeNumber(), successPercent, false);
+			// changeAlert and nodeUpdate reparse the buffer, invalidating the token captured above
+			nodeObjectContainer = findNodeObjectByNodeNumber(current.get_nodeNumber());
 			// Persist configured cadence, not transient ACK schedule interval
 			if (!writeNodeFrequencyState(nodeObjectContainer, configuredReportFrequencyMinutes, configuredReportFrequencyMinutes, true)) {
 				Log.warn("NodeDB: frequency write failed node=%d desired=%u ack=%u", current.get_nodeNumber(), configuredReportFrequencyMinutes, configuredReportFrequencyMinutes);
@@ -983,9 +1003,7 @@ bool LoRA_Functions::acknowledgeJoinRequestGateway() {
 	if (manager.sendtoWait(buf, 11, nodeAddress, JOIN_ACK) == RH_ROUTER_ERROR_NONE) {
 		current.set_tempNodeNumber(0);								// Temp no longer needed
 		digitalWrite(BLUE_LED,LOW);
-		const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;
-		jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-		const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, current.get_nodeNumber() - 1);
+		const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(current.get_nodeNumber());
 		const NodeFrequencyState nodeFrequencyState = readNodeFrequencyState(nodeObjectContainer);
 		// Only log FrequencyChange when persistent configured cadence changes, not transient ACK interval
 		if (nodeFrequencyState.nodeAcknowledgedFrequencyMinutes != configuredReportFrequencyMinutes) {
@@ -1032,9 +1050,9 @@ bool LoRA_Functions::acknowledgeJoinRequestGateway() {
 
 // These functions access data in the nodeID JSON
 uint8_t LoRA_Functions::findNodeNumber(const char* deviceID, int radioID, bool persistNow) {
-	int index=1;															// Variables to hold values for the function
 	String nodeDeviceID;
 	int nodeNumber;
+	bool nodeNumberTaken[11] = {false};										// Index 1-10 track which node numbers are already in use
 
 	if (radioID != LoRA_Functions::stringCheckSum(deviceID)) {
 		Log.info("DeviceID and checksum mismatch - setting node to 11");
@@ -1057,9 +1075,24 @@ uint8_t LoRA_Functions::findNodeNumber(const char* deviceID, int radioID, bool p
 			jp.getValueByKey(nodeObjectContainer, "node", nodeNumber);		// A match!
 			return nodeNumber;												// All is good - return node number for the deviceID passed to the function
 		}
-		index++;															// This will be the node number for the next node if no match is found
+		int storedNodeNumber = 0;											// No match - record the number so we don't hand it out again
+		jp.getValueByKey(nodeObjectContainer, "node", storedNodeNumber);
+		if (storedNodeNumber >= 1 && storedNodeNumber <= 10) nodeNumberTaken[storedNodeNumber] = true;
 	}
-	// If we got to here, the deviceID was not a match for any entry and a new nodeNumer will be assigned
+	// If we got to here, the deviceID was not a match for any entry and a new nodeNumber will be assigned.
+	// Take the lowest number not already in use - a cleared entry leaves a gap that can be reused, and
+	// counting entries instead would collide with a surviving node that has a higher number.
+	int index = 0;
+	for (int candidate = 1; candidate <= 10; candidate++) {
+		if (!nodeNumberTaken[candidate]) {
+			index = candidate;
+			break;
+		}
+	}
+	if (index == 0) {
+		Log.info("NodeDB full - no node number available for %s", deviceID);
+		return 11;															// Return value for unconfigured node
+	}
 	nodeNumber = index;
 	JsonModifier mod(jp);
 
@@ -1098,12 +1131,8 @@ String LoRA_Functions::findDeviceID(int nodeNumber, int radioID)  {
 	String nodeDeviceID;
 	int nodeRadioID;
 
-	const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;			// Token for the outer array
-	jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer;			// Token for the objects in the array (I beleive)
-
-	nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, nodeNumber-1);
-	if(nodeObjectContainer == NULL) return "null";							// Ran out of entries - no match found
+	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(nodeNumber);
+	if(nodeObjectContainer == NULL) return "null";							// No entry for this node number
 
 	jp.getValueByKey(nodeObjectContainer,"rID", nodeRadioID);				// Get the radioID to see if it is a match
 	if (nodeRadioID != radioID) return "null";								// Not the right nodeNumber / nodeID combo
@@ -1116,13 +1145,9 @@ String LoRA_Functions::findDeviceID(int nodeNumber, int radioID)  {
 bool LoRA_Functions::nodeConfigured(int nodeNumber, int radioID)  {
 	if (nodeNumber > 10) return false;
 
-	const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;			// Token for the outer array
-	jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer;			// Token for the objects in the array (I beleive)
+	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(nodeNumber);
+	if(nodeObjectContainer == NULL) return false;							// No entry for this node number
 
-	nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, nodeNumber-1);
-	if(nodeObjectContainer == NULL) return false;							// Ran out of entries - no match found
-	
 	jp.getValueByKey(nodeObjectContainer, "rID", radioID);					// Get the radioID for the node number in question
 
 	if (radioID == current.get_nodeID()) return true;
@@ -1134,12 +1159,8 @@ bool LoRA_Functions::nodeConfigured(int nodeNumber, int radioID)  {
 
 bool LoRA_Functions::nodeUpdate(int nodeNumber, float successPercent, bool persistNow)  {
 
-	const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;			// Token for the outer array
-	jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer;			// Token for the objects in the array (I beleive)
-
-	nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, nodeNumber-1);
-	if(nodeObjectContainer == NULL) return false;							// Ran out of entries - no match found
+	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(nodeNumber);
+	if(nodeObjectContainer == NULL) return false;							// No entry for this node number
 
 	const JsonParserGeneratorRK::jsmntok_t *value;
 
@@ -1171,15 +1192,11 @@ bool LoRA_Functions::nodeUpdate(int nodeNumber, float successPercent, bool persi
 byte LoRA_Functions::getType(int nodeNumber) {
 	int type;
 
-	const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;			// Token for the outer array
-	jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer;			// Token for the objects in the array (I beleive)
-
-	nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, nodeNumber-1);
+	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(nodeNumber);
 	if(nodeObjectContainer == NULL) {
 		Log.info("From getType function Node number not found so returning %d",current.get_sensorType());
-		return current.get_sensorType();									// Ran out of entries, go with what was reported by the node
-	} 
+		return current.get_sensorType();									// No entry, go with what was reported by the node
+	}
 
 	jp.getValueByKey(nodeObjectContainer, "type", type);
 	Log.info("Returning sensor type %d",type);
@@ -1190,12 +1207,8 @@ bool LoRA_Functions::changeType(int nodeNumber, int newType, bool persistNow) {
 	if (nodeNumber > 10) return false;
 	int type;
 
-	const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;			// Token for the outer array
-	jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer;			// Token for the objects in the array (I beleive)
-
-	nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, nodeNumber-1);
-	if(nodeObjectContainer == NULL) return false;								// Ran out of entries 
+	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(nodeNumber);
+	if(nodeObjectContainer == NULL) return false;							// No entry for this node number
 
 	jp.getValueByKey(nodeObjectContainer, "type", type);
 	if (type == newType) {
@@ -1236,15 +1249,11 @@ byte LoRA_Functions::getAlert(int nodeNumber) {
 
 	int pendingAlert;
 
-	const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;			// Token for the outer array
-	jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer;			// Token for the objects in the array (I beleive)
-
-	nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, nodeNumber-1);
+	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(nodeNumber);
 	if(nodeObjectContainer == NULL) {
 		Log.info("From getAlert function, Node number not found");
-		return 255;															// Ran out of entries 
-	} 
+		return 255;															// No entry for this node number
+	}
 
 	jp.getValueByKey(nodeObjectContainer, "pend", pendingAlert);
 
@@ -1255,12 +1264,8 @@ byte LoRA_Functions::getAlert(int nodeNumber) {
 bool LoRA_Functions::changeAlert(int nodeNumber, int newAlert, bool persistNow) {
 	int currentAlert;
 
-	const JsonParserGeneratorRK::jsmntok_t *nodesArrayContainer;			// Token for the outer array
-	jp.getValueTokenByKey(jp.getOuterObject(), "nodes", nodesArrayContainer);
-	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer;			// Token for the objects in the array
-
-	nodeObjectContainer = jp.getTokenByIndex(nodesArrayContainer, nodeNumber-1);	// find the entry for the node of interest
-	if(nodeObjectContainer == NULL) return false;							// Ran out of entries - node number entry not found triggers alert
+	const JsonParserGeneratorRK::jsmntok_t *nodeObjectContainer = findNodeObjectByNodeNumber(nodeNumber);	// find the entry for the node of interest
+	if(nodeObjectContainer == NULL) return false;							// No entry for this node number
 
 	jp.getValueByKey(nodeObjectContainer, "pend", currentAlert);			// Now we have the oject for the specific node
 	if (currentAlert == newAlert) {
@@ -1317,8 +1322,9 @@ void LoRA_Functions::printNodeData(bool publish) {
 		jp.getValueByKey(nodeObjectContainer, "type", sensorType);
 		jp.getValueByKey(nodeObjectContainer, "succ", successPercent);
 		jp.getValueByKey(nodeObjectContainer, "pend", pendingAlert);
+		const NodeFrequencyState nodeFrequencyState = readNodeFrequencyState(nodeObjectContainer);
 
-		snprintf(data, sizeof(data), "Node %d, deviceID: %s, checksum %d, lastConnected: %s, type %d, success %4.2f with pending alert %d", nodeNumber, nodeDeviceID.c_str(), radioID, Time.timeStr(lastConnect).c_str(), sensorType, successPercent, pendingAlert);
+		snprintf(data, sizeof(data), "Node %d, deviceID: %s, checksum %d, lastConnected: %s, type %d, success %4.2f with pending alert %d, freq desired/ack %u/%u min", nodeNumber, nodeDeviceID.c_str(), radioID, Time.timeStr(lastConnect).c_str(), sensorType, successPercent, pendingAlert, nodeFrequencyState.desiredReportFrequencyMinutes, nodeFrequencyState.nodeAcknowledgedFrequencyMinutes);
 		Log.info("%s", data);
 		if (Particle.connected() && publish) {
 			Particle.publish("nodeData", data, PRIVATE);
